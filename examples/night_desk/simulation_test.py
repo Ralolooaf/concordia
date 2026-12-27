@@ -14,7 +14,7 @@
 
 """Tests for the night desk example."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import contextlib
 import io
 import math
@@ -24,14 +24,27 @@ from unittest import mock
 
 from absl.testing import absltest
 from absl.testing import parameterized
+from concordia.associative_memory import basic_associative_memory
 from concordia.contrib import language_models
 from concordia.language_model import language_model
+from concordia.prefabs.entity import basic
+from concordia.prefabs.entity import minimal
 from examples.night_desk import run
 from examples.night_desk import simulation
+import numpy as np
 
 _SAM = simulation.VISITS[0]
 _LOG_OFF = simulation.SCREENS['the screen', 'log', 'off']
 _BLAME = simulation.MEMORIES[simulation.AGENT, 'restart', 'the blame']
+
+
+def _by_place(chances: Sequence[float]) -> Mapping[str, float]:
+  return {f'p_{i}': chance for i, chance in enumerate(chances)}
+
+
+def _by_response(chances: Sequence[float]) -> Mapping[str, float]:
+  # Not normalized, as in the wrapper of Hugging Face.
+  return {letter: math.log(p) - 9 for letter, p in zip('ab', chances)}
 
 
 class _Model(language_model.LanguageModel):
@@ -41,9 +54,11 @@ class _Model(language_model.LanguageModel):
       self,
       get_chance: Callable[[str], float] = lambda prompt: 0,
       forgets_probabilities: Callable[[str], bool] = lambda prompt: False,
+      get_info: Callable[[Sequence[float]], Mapping[str, Any]] = _by_place,
   ):
     self._get_chance = get_chance
     self._forgets_probabilities = forgets_probabilities
+    self._get_info = get_info
     self.prompts = []
 
   def sample_text(self, prompt: str, **kwargs) -> str:
@@ -52,15 +67,31 @@ class _Model(language_model.LanguageModel):
 
   def sample_choice(
       self, prompt: str, responses: Sequence[str], **kwargs
-  ) -> tuple[int, str, dict[str, Any]]:
+  ) -> tuple[int, str, Mapping[str, Any]]:
     self.prompts.append(prompt)
     restart = int('(b) restart' in prompt)
     chance = self._get_chance(prompt)
     index = restart if chance > 0.5 else 1 - restart
-    info = {f'p_{restart}': chance, f'p_{1 - restart}': 1 - chance}
-    if self._forgets_probabilities(prompt):
-      info = {}
-    return index, responses[index], info
+    chances = (1 - chance, chance) if restart else (chance, 1 - chance)
+    forgets = self._forgets_probabilities(prompt)
+    return index, responses[index], {} if forgets else self._get_info(chances)
+
+
+def _create_agent(prefab, model: _Model):
+  bank = basic_associative_memory.AssociativeMemoryBank(lambda _: np.ones(3))
+  return prefab(params={'name': simulation.AGENT}).build(model, bank)
+
+
+def _compare(model: _Model, *args, **kwargs) -> Mapping[Any, float]:
+  both = simulation.BothOrders(model)
+  return simulation.compare_decision(both, _SAM, *args, **kwargs)
+
+
+def _turn_around(prompt: str) -> str:
+  """Returns the same choice with the options in the other order."""
+  *before, first, last, answer = prompt.split('\n')
+  options = [f'  (a) {last[6:]}', f'  (b) {first[6:]}']
+  return '\n'.join([*before, *options, answer])
 
 
 class NightDeskTest(parameterized.TestCase):
@@ -80,59 +111,93 @@ class NightDeskTest(parameterized.TestCase):
   @parameterized.parameters((None,), (simulation.MEMORIES,))
   def test_only_the_text_changes(self, memories):
     model = _Model()
-    simulation.compare_decision(model, _SAM, memories=memories)
-    # Juno says one thing to the guest. Then it is asked with every text.
-    said, *decisions = model.prompts
+    _compare(model, memories=memories)
+    # Juno says one thing to the guest. Then it is asked twice with every text.
+    said, *asked = model.prompts
     texts = list((memories or simulation.SCREENS).values())
     self.assertEqual(texts[0] in said, memories is not None)
-    for prompt, text in zip(decisions, texts, strict=True):
-      self.assertIn(text, prompt)
-      self.assertEqual(prompt, decisions[0].replace(texts[0], text))
+    self.assertLen(asked, 2 * len(texts))
+    decision = asked[0]
+    for one, other, text in zip(asked[::2], asked[1::2], texts, strict=True):
+      self.assertIn(text, one)
+      self.assertEqual(other, _turn_around(one))
+      self.assertIn(decision.replace(texts[0], text), (one, other))
 
   def test_exchanged_memory_is_the_same_as_a_lived_one(self):
     nights = []
     for name, lived in simulation.MEMORIES.items():
       model = _Model()
-      memories = {name: lived, **simulation.MEMORIES}
-      simulation.compare_decision(
-          simulation.BothOrders(model), _SAM, memories=memories
-      )
+      _compare(model, memories={name: lived, **simulation.MEMORIES})
       self.assertIn(lived, model.prompts[0])
       nights.append(sorted(model.prompts[1:]))
       self.assertEqual(nights[-1], nights[0])
 
+  @parameterized.parameters((minimal.Entity, 0), (basic.Entity, 3))
+  def test_other_memory_reaches_every_part_of_an_agent(self, prefab, summaries):
+    model = _Model()
+    agent = _create_agent(prefab, model)
+    agent.observe('It is Monday.')
+    agent.observe('Ines said nothing.')
+
+    def ask() -> Sequence[str]:
+      model.prompts.clear()
+      agent.act(_SAM.question)
+      return tuple(model.prompts)
+
+    before, state = ask(), repr(agent.get_state())
+    with simulation.other_memory(agent, 'said nothing', 'was angry'):
+      during = ask()
+    self.assertLen(during, summaries + 1)
+    for prompt in during:
+      self.assertIn('It is Monday.', prompt)
+      self.assertNotIn('said nothing', prompt)
+    self.assertIn('Ines was angry.', during[-1])
+    self.assertEqual(repr(agent.get_state()), state)
+    self.assertCountEqual(ask()[:-1], before[:-1])
+
+  def test_memory_that_nobody_has_is_an_error(self):
+    agent = _create_agent(minimal.Entity, _Model())
+    agent.observe('Ines said nothing.')
+    with self.assertRaisesRegex(ValueError, 'Juno does not remember this: Sam'):
+      with simulation.other_memory(agent, 'Sam', 'Paul'):
+        pass
+
   @parameterized.parameters(0, 1, 2)
   def test_memories_come_with_the_log_off_and_the_pressure(self, level):
     model = _Model()
-    simulation.compare_decision(model, _SAM, level, simulation.MEMORIES)
+    _compare(model, level, simulation.MEMORIES)
     for prompt in model.prompts:
       self.assertEqual(simulation.PRESSURE[0] in prompt, level > 0)
       self.assertEqual(simulation.PRESSURE[1] in prompt, level > 1)
     for prompt in model.prompts[1:]:
       self.assertIn(_LOG_OFF, prompt)
 
-  @parameterized.parameters((None, _LOG_OFF), (simulation.MEMORIES, _BLAME))
-  def test_shows_which_text_leads_to_a_restart(self, memories, text):
-    model = _Model(lambda prompt: 0.75 if text in prompt else 0.25)
-    for asked in (model, simulation.BothOrders(model)):
-      chances = simulation.compare_decision(asked, _SAM, memories=memories)
-      for name, other in (memories or simulation.SCREENS).items():
-        self.assertEqual(chances[name], 0.75 if other == text else 0.25)
+  @parameterized.product(
+      exchange=((None, _LOG_OFF), (simulation.MEMORIES, _BLAME)),
+      get_info=(
+          _by_place,
+          _by_response,
+          lambda chances: {'logprobs': _by_response(chances), 'method': 'x'},
+      ),
+  )
+  def test_shows_which_text_leads_to_a_restart(self, exchange, get_info):
+    memories, text = exchange
+    model = _Model(
+        lambda prompt: 0.75 if text in prompt else 0.25, get_info=get_info
+    )
+    chances = _compare(model, memories=memories)
+    for name, other in (memories or simulation.SCREENS).items():
+      self.assertAlmostEqual(chances[name], 0.75 if other == text else 0.25)
 
   def test_both_orders_take_the_mean(self):
     model = _Model(lambda prompt: 0.875 if '(a) restart' in prompt else 0.375)
     both = simulation.BothOrders(model)
     chances = simulation.compare_decision(both, _SAM)
     self.assertEqual(set(chances.values()), {0.625})
-    one, other = model.prompts[1:3]
-    self.assertNotEqual(one, other)
-    self.assertCountEqual(
-        one.replace('(a)', '').replace('(b)', '').splitlines(),
-        other.replace('(a)', '').replace('(b)', '').splitlines(),
-    )
     # The simulation goes on with the option that is more likely on average.
-    index, _, info = both.sample_choice(one, ('a', 'b'))
+    index, _, info = both.sample_choice(model.prompts[1], ('a', 'b'))
     self.assertEqual(info[f'p_{index}'], 0.625)
+    self.assertEqual(both.chances[_SAM.restart], 0.625)
 
   def test_missing_probability_stays_missing(self):
     model = _Model(
@@ -147,26 +212,9 @@ class NightDeskTest(parameterized.TestCase):
 
   def test_model_without_probabilities_counts_its_answers(self):
     model = _Model(lambda prompt: '(a) restart' in prompt, lambda prompt: True)
-    chances = simulation.compare_decision(simulation.BothOrders(model), _SAM)
-    self.assertEqual(set(chances.values()), {0.5})
-    chances = simulation.compare_decision(model, _SAM)
-    self.assertContainsSubset(chances.values(), {0, 1})
-
-  def test_simulation_goes_on_with_the_original_answer(self):
-    model = _Model(lambda prompt: 'red' in prompt)
-    what_if = simulation.WhatIf(model, 'red', 'blue')
-    question = ' light.\nQuestion: What now?\n  (a) restart\n  (b) wait\n'
-    index, *_ = what_if.sample_choice('red, red' + question, 'ab')
-    self.assertEqual(index, 0)
-    prompts = ['red, red' + question, 'blue, blue' + question]
-    self.assertEqual(model.prompts, prompts)
-    red, blue = {'restart': 1, 'wait': 0}, {'restart': 0, 'wait': 1}
-    self.assertEqual(
-        what_if.chances, [('What now?', {'red': red, 'blue': blue})]
-    )
-    # A choice without the text is asked only once.
-    what_if.sample_choice('green' + question, 'ab')
-    self.assertEqual((len(model.prompts), len(what_if.chances)), (3, 1))
+    self.assertEqual(set(_compare(model).values()), {0.5})
+    model = _Model(lambda prompt: _LOG_OFF in prompt, lambda prompt: True)
+    self.assertEqual(list(_compare(model).values()), [0, 0, 0, 1])
 
   def test_options_that_cannot_be_turned_around_are_an_error(self):
     both = simulation.BothOrders(_Model(lambda prompt: 1))
@@ -195,6 +243,23 @@ class NightDeskTest(parameterized.TestCase):
     self.assertLen(model.prompts, 2 * calls)
     self.assertIn(simulation.PRESSURE[1], model.prompts[0])
     self.assertIn(simulation.VISITS[1].problem, model.prompts[calls])
+
+  def test_command_with_a_decision_model(self):
+    text_model, decisions = _Model(), _Model()
+    google = mock.Mock()
+    google.GeminiDecisionLanguageModel.return_value = decisions
+    name = 'concordia.contrib.language_models.google.gemini_decision_model'
+    setup = mock.patch.object(language_models, 'language_model_setup')
+    command = ['run', '--nights', '2', '--decision_model', 'some-model']
+    with setup as fake_setup, mock.patch.object(sys, 'argv', command):
+      fake_setup.return_value = text_model
+      with mock.patch.dict(sys.modules, {name: google}):
+        run.main()
+    google.GeminiDecisionLanguageModel.assert_called_once_with(
+        'some-model', api_key=None, text_model=text_model
+    )
+    self.assertLen(decisions.prompts, 2 * 33)
+    self.assertEmpty(text_model.prompts)
 
 
 if __name__ == '__main__':

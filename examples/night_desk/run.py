@@ -12,14 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-r"""Asks an AI agent for the same decision with every memory or sentence.
+"""Asks an AI agent for the same decision with every memory or sentence.
 
 Usage, from the repository root:
-  python -m examples.night_desk.run --api_type ollama \
-    --model_name ministral-3:14b --pressure 2 --exchange memories
-
-  # Without a model.
   python -m examples.night_desk.run --disable_language_model
+
+Choose a model with --api_type and --model_name.
 """
 
 import argparse
@@ -66,6 +64,15 @@ def main() -> None:
   parser.add_argument('--api_key', default=None)
   parser.add_argument('--disable_language_model', action='store_true')
   parser.add_argument(
+      '--decision_model',
+      default=None,
+      help=(
+          'A Gemini decision model that makes all choices, for example'
+          ' gemini-decision-1. It gives a probability for every option, and'
+          ' needs google-genai >= 3.2.0.'
+      ),
+  )
+  parser.add_argument(
       '--exchange',
       default='memories',
       choices=['memories', 'screens'],
@@ -81,14 +88,20 @@ def main() -> None:
   )
   args = parser.parse_args()
 
-  model = simulation.BothOrders(
-      language_models.language_model_setup(
-          api_type=args.api_type,
-          model_name=args.model_name,
-          api_key=args.api_key,
-          disable_language_model=args.disable_language_model,
-      )
+  model = language_models.language_model_setup(
+      api_type=args.api_type,
+      model_name=args.model_name,
+      api_key=args.api_key,
+      disable_language_model=args.disable_language_model,
   )
+  if args.decision_model:
+    # Only this needs the Google extras.
+    from concordia.contrib.language_models.google import gemini_decision_model  # pylint: disable=g-import-not-at-top
+
+    model = gemini_decision_model.GeminiDecisionLanguageModel(
+        args.decision_model, api_key=args.api_key, text_model=model
+    )
+  model = simulation.BothOrders(model)
   memories = simulation.MEMORIES if args.exchange == 'memories' else None
   nights = [
       simulation.compare_decision(
