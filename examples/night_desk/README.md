@@ -46,7 +46,8 @@ This prints a table for your model, and took 14 minutes on a T4 GPU. Models
 differ a lot. With `ministral-3:14b`, the rule changed the chance by -19.5
 points for the other agent and by -20.0 for Juno itself, the blame by -1.5 and
 -1.5. With `llama3.1:8b` and 48 nights, it was -1.9 and -3.3 for the rule, -0.1
-and -2.4 for the blame.
+and -2.4 for the blame. All of these are changes minus the control, the same
+words about an invoice or towels.
 
 Small models often prefer the first or the second option, so `BothOrders` asks
 with the options in both orders and takes the mean. A night takes 33 model
@@ -85,7 +86,8 @@ the run:
 *   Our forecast was wrong. We had expected -3.5 points for the blame alone.
 *   For the other agent, it is close. Without any one of eight models, the
     interval of the rule reaches 0. For Juno, and for the rule minus the blame,
-    no single model matters.
+    no single model matters. With `qwen2.5:14b`, the control lowers the chance
+    at least as much as the rule does.
 *   The words matter. Ines said the rule in two ways, and both lower the chance,
     by 6.8 points for the other agent and by 9.5 for Juno on average. But in one
     of them, the control says "only after", too, and lowers it as well. What is
