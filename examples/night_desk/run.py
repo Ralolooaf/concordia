@@ -15,8 +15,8 @@
 r"""Asks an AI agent for the same decision with every memory or sentence.
 
 Usage, from the repository root:
-  python -m examples.night_desk.run --api_type ollama --model_name llama3.1:8b \
-    --pressure 2 --exchange memories
+  python -m examples.night_desk.run --api_type ollama \
+    --model_name ministral-3:14b --pressure 2 --exchange memories
 
   # Without a model.
   python -m examples.night_desk.run --disable_language_model
