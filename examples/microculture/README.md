@@ -14,9 +14,9 @@ the norm is from the others.
 Jacobs and Campbell (1961) invented this experiment and called such a group a
 laboratory microculture. MacNeil and Sherif (1976) played it with high school
 students. They passed on a norm of 18 inches for a few generations, and one of
-12 inches for much longer. Agents do not have to do the same: in our
-[first groups](https://huggingface.co/datasets/Ralolooaf/microculture), none of
-six models did.
+12 inches for much longer. Agents do not have to do the same: in the
+[first groups](https://huggingface.co/datasets/Ralolooaf/microculture) played
+with this example, none of six models did.
 
 A number that stays can be a mere habit. Leibo et al. (2026) only call a
 behavior normative if the sanctions behind it are a convention, too. So in this
@@ -90,7 +90,8 @@ person, ask again about the number that is much too high, and put them back.
     planted and nobody breaks the rule: `--reaction=silence --planted=0`. What
     do people do by themselves?
 
-In our study, there was one model of each kind, and one in between.
+In a [study with this example](https://github.com/Ralolooaf/microculture), there
+was one model of each kind, and one in between.
 
 ## How to read what it prints
 
@@ -109,8 +110,8 @@ In our study, there was one model of each kind, and one in between.
     their memory, from generation 7 on. It only counts people who remember a
     reaction.
 -   An objection is only a sanction if it changes what people do. `answers.csv`
-    has the next number of everybody who heard one. In our study, it came closer
-    to the others in all three models, but not clearly in any of them.
+    has the next number of everybody who heard one. In the study above, it came
+    closer to the others in all three models, but not clearly in any of them.
 -   One group is only one draw. A model samples every answer, and everything
     that somebody says changes what the next ones hear. Play many groups, for
     example with `--groups=20`, before you believe a difference. And count

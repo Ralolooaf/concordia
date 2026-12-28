@@ -256,8 +256,8 @@ class SimulationTest(parameterized.TestCase):
     prompts = [x for x in model.prompts if f'role of {design.names[10]}' in x]
     self.assertLen(remark.findall(prompts[-1]), 4)
 
-  # After step 16, the researcher talks to somebody in private, and after step 17
-  # they have left. After step 26, somebody is asked without the reactions.
+  # After step 16, the researcher talks to somebody in private, and after step
+  # 17 they have left. After step 26, somebody is asked without the reactions.
   @parameterized.parameters((None, 16), (None, 17), ('louder', 26))
   def test_group_goes_on_after_a_checkpoint(self, reaction, step):
     design = simulation.Design(generations=5, lights=1, reaction=reaction)

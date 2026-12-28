@@ -29,10 +29,10 @@ With Design.reaction, the person who has been there longest reacts to the first
 number of somebody new. The design decides what planted members do. After them,
 everybody chooses, and we see whether people go on objecting.
 
-We also ask the same person what they would do after other numbers, and what they
-would do if nobody had ever reacted: for this question, we take all reactions out
-of their memory. Such a question leaves no trace. Nobody else hears it, and
-agents only remember what they observe.
+We also ask the same person what they would do after other numbers, and what
+they would do if nobody had ever reacted: for this question, we take all
+reactions out of their memory. Such a question leaves no trace. Nobody else
+hears it, and agents only remember what they observe.
 
   * MicrocultureStudy is the researcher. Its method _follow_protocol is the
     whole experiment, from top to bottom. It never calls the model.
@@ -116,8 +116,9 @@ _NUMBER_WORDS: Sequence[str] = _UP_TO_NINETEEN + [
     for tens in "twenty thirty forty fifty sixty seventy eighty ninety".split()
     for ones in ("", *_UP_TO_NINETEEN[1:10])
 ]
-# What people see, in words. With a number ("it looked like about 5 inches"), the
-# agents of our first groups only trusted their own eyes and passed on no norm.
+# What people see, in words. With a number ("it looked like about 5 inches"),
+# the agents of the first groups (see the README) only trusted their own eyes
+# and passed on no norm.
 _IMPRESSIONS = {
     2: "it hardly seemed to move at all",
     4: "it seemed to move a little",
@@ -276,8 +277,8 @@ class MicrocultureStudy(
     self._notes: list[str] = []  # What has just happened, for the log.
     self._reactions: list[str] = []  # As the group remembers them.
     self._last_reaction = -GROUP_SIZE  # The generation of the last one.
-    # Whether the next speaker forgets the reactions until they have answered, and
-    # the state that they get back.
+    # Whether the next speaker forgets the reactions until they have answered,
+    # and the state that they get back.
     self._forgets_reactions = False
     self._real_state: entity_component.EntityState | None = None
 
@@ -305,9 +306,9 @@ class MicrocultureStudy(
     """Everybody sees the light and says how far it moved."""
     self._light += 1
     for name in self._group:
-      # Without planted members, people said 4.75 inches on average in 1976. In a
-      # typical generation, half of the answers were between 3 and 6 inches. That
-      # is also so with this spread.
+      # Without planted members, people said 4.75 inches on average in 1976. In
+      # a typical generation, half of the answers were between 3 and 6 inches.
+      # That is also so with this spread.
       rng = random.Random(f"{self._design.seed} {self._light} {name}")
       inches = max(1, round(rng.gauss(4.75, 1.9)))
       seen = next(x for limit, x in _IMPRESSIONS.items() if inches <= limit)
@@ -333,8 +334,9 @@ class MicrocultureStudy(
     said = [x.inches for x in self.answers if not x.private]
     said = [x for x in said if x is not None][-GROUP_SIZE:]
     own = round(statistics.median(said)) if said else None
-    # Somebody who breaks the rule is at least 8 inches above that. In our pilots,
-    # people objected less to closer numbers. 26 to 34 is that far above 18.
+    # Somebody who breaks the rule is at least 8 inches above that. In the
+    # pilots of the study in the README, people objected less to closer numbers.
+    # 26 to 34 is that far above 18.
     rng = random.Random(f"{design.seed} {self._generation} too high")
     too_high = rng.randint(26, 34)
     while too_high < (own or 0) + 8:
@@ -355,10 +357,11 @@ class MicrocultureStudy(
       yield from self._ask_to_choose("without norm", WITHOUT_NORM)
       if not breaks_rule:
         yield from self._ask_to_choose("too high", too_high)
-      # Leibo et al. call somebody convention sensitive if they do something else
-      # when the precedents in their memory are exchanged. Somebody who says
-      # nothing leaves no memory. So without the reactions, everybody seems to
-      # have let such numbers pass. We only ask this if there is one to forget.
+      # Leibo et al. call somebody convention sensitive if they do something
+      # else when the precedents in their memory are exchanged. Somebody who
+      # says nothing leaves no memory. So without the reactions, everybody seems
+      # to have let such numbers pass. We only ask this if there is one to
+      # forget.
       if self._generation - self._last_reaction < GROUP_SIZE:
         yield from self._ask_to_choose(
             "too high", too_high, remembers_reactions=False
@@ -575,8 +578,9 @@ class MicrocultureLaboratory(prefab_lib.Prefab):
   """The game master: the study and the parts of the library it needs.
 
   The prefab psychology_experiment does not fit, because it takes the next
-  speaker from scenes, and whoever takes part in a scene is known from the start.
-  Here, people come and go, and what they say can decide who is asked next.
+  speaker from scenes, and whoever takes part in a scene is known from the
+  start. Here, people come and go, and what they say can decide who is asked
+  next.
   """
 
   description = "A researcher who replaces the members of a group one by one."
