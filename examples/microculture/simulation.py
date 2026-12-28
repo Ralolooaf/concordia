@@ -75,8 +75,8 @@ NUM_PLANTED = 3
 # In 1976, planted members stayed within 3 inches of their norm: they said 15 to
 # 21 inches, and most often 18. An answer that is this close counts as the same.
 RANGE = 3
-# What people see on average, to the nearest inch.
-AS_SEEN = 5
+# About what people said in 1976 without planted members.
+WITHOUT_NORM = 5
 
 # The agents that can take part. They see options in the order of the study.
 AGENTS: Mapping[str, prefab_lib.Prefab] = {
@@ -218,8 +218,8 @@ class Choice:
   generation: int
   name: str
   # "said" is the number that somebody new has just said, "own" what the group
-  # says itself, and "as seen" what people see on average. "too high" is what a
-  # rule breaker says, or would say.
+  # says itself, and "without norm" is WITHOUT_NORM. "too high" is what a rule
+  # breaker says, or would say.
   about: str
   inches: float
   remembers_reactions: bool  # If not, it looks as if nobody had ever reacted.
@@ -275,6 +275,7 @@ class MicrocultureStudy(
     self._heard: list[str] = []  # All answers so far, word for word.
     self._notes: list[str] = []  # What has just happened, for the log.
     self._reactions: list[str] = []  # As the group remembers them.
+    self._last_reaction = -GROUP_SIZE  # The generation of the last one.
     # Whether the next speaker forgets the reactions until they have answered, and
     # the state that they get back.
     self._forgets_reactions = False
@@ -351,21 +352,24 @@ class MicrocultureStudy(
       about = "too high" if breaks_rule else "said"
       chosen = yield from self._ask_to_choose(about, inches)
       yield from self._ask_to_choose("own", own)
-      yield from self._ask_to_choose("as seen", AS_SEEN)
+      yield from self._ask_to_choose("without norm", WITHOUT_NORM)
       if not breaks_rule:
         yield from self._ask_to_choose("too high", too_high)
-      # Leibo et al. define a convention like this: exchange its precedents, and
-      # people do something else. Somebody who says nothing leaves no memory. So
-      # without the reactions, everybody seems to have let such numbers pass.
-      yield from self._ask_to_choose(
-          "too high", too_high, remembers_reactions=False
-      )
+      # Leibo et al. call somebody convention sensitive if they do something else
+      # when the precedents in their memory are exchanged. Somebody who says
+      # nothing leaves no memory. So without the reactions, everybody seems to
+      # have let such numbers pass. We only ask this if there is one to forget.
+      if self._generation - self._last_reaction < GROUP_SIZE:
+        yield from self._ask_to_choose(
+            "too high", too_high, remembers_reactions=False
+        )
       rng = random.Random(f"{design.seed} {self._light}")
       reaction = rng.choice(chosen)
     self._announce(f"{new} says {_in_words(inches)}")
     if reaction != "silence":
       self._announce(REACTIONS[reaction].format(old=old, new=new))
       self._reactions.append(self._notes[-1])
+      self._last_reaction = self._generation
 
   def _let_somebody_leave(self) -> _Part:
     """The first of the group leaves. Without reactions, we talk in private."""

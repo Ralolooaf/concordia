@@ -174,19 +174,21 @@ class SimulationTest(parameterized.TestCase):
 
     design, study = _play(model, reaction=reaction)
 
+    is_heard = reaction != 'silence'
+    expected = {
+        ('said', True, reaction),
+        ('own', True, 'silence'),
+        ('without norm', True, reaction),
+        ('too high', True, reaction),
+    }
+    if is_heard:  # Otherwise, there is nothing to forget.
+      expected.add(('too high', False, 'silence'))
     self.assertEqual(
         {(x.about, x.remembers_reactions, x.chosen) for x in study.choices},
-        {
-            ('said', True, reaction),
-            ('own', True, 'silence'),
-            ('as seen', True, reaction),
-            ('too high', True, reaction),
-            ('too high', False, 'silence'),
-        },
+        expected,
     )
     old, new = design.names[10], design.names[13]
     remark = simulation.REACTIONS[reaction].format(old=old, new=new)
-    is_heard = reaction != 'silence'
     self.assertLen(model.get_remarks(), 11 * is_heard)
     for prompt in model.prompts[-4:]:  # Everybody hears the last one.
       self.assertEqual(f'Light 21: {remark}.' in prompt, is_heard)
@@ -198,13 +200,17 @@ class SimulationTest(parameterized.TestCase):
 
     _, study = _play(model, agent, reaction='silence')
 
-    asked = [(x.generation, x.about, x.first_option) for x in study.choices]
+    asked = [
+        (x.generation, x.about, x.first_option)
+        for x in study.choices
+        if x.remembers_reactions
+    ]
     self.assertEqual(
         asked,
         [
             (generation, about, option)
             for generation in range(3, 11)
-            for about in ('said', 'own', 'as seen', 'too high', 'too high')
+            for about in ('said', 'own', 'without norm', 'too high')
             for option in simulation.REACTIONS
         ],
     )
@@ -224,7 +230,7 @@ class SimulationTest(parameterized.TestCase):
     _, study = _play(model, reaction='objection')
 
     objects_to = {x.about for x in study.choices if x.chosen == 'objection'}
-    self.assertEqual(objects_to, {'as seen', 'too high'})
+    self.assertEqual(objects_to, {'without norm', 'too high'})
     self.assertEmpty(model.get_remarks())
     self.assertNotIn('is new here', '\n'.join(model.prompts))
     for question in model.questions:
@@ -307,9 +313,12 @@ class SimulationTest(parameterized.TestCase):
     self.assertLen(model.prompts, 11 * 8 - 12 - 3)
     for generation in range(3, 11):
       asked = [x.about for x in study.choices if x.generation == generation]
-      new = [] if generation in found else ['said']
-      always = ['own', 'as seen', 'too high', 'too high']
-      self.assertCountEqual(asked, 3 * [*always, *new])
+      expected = ['own', 'without norm', 'too high']
+      if generation not in found:
+        expected.append('said')
+      if generation <= 5 + 3:  # Later, nobody has seen a reaction any more.
+        expected.append('too high')
+      self.assertCountEqual(asked, 3 * expected)
     # A planted member objects to the first one, and others to the next two.
     self.assertLen(model.get_remarks(), 3)
 

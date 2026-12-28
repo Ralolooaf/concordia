@@ -36,10 +36,10 @@ python -m examples.microculture.run --api_type=YOUR_API \
   --model_name=YOUR_MODEL --reaction=objection --rule_breakers=3
 ```
 
-This plays one group with eleven generations and 239 model calls. It prints what
-the group said and did in every generation, and saves all answers and choices as
-CSV and the log of the group as HTML. Planted members read their numbers from a
-script, so they do not call the model.
+This plays one group with eleven generations and up to 239 model calls. It
+prints what the group said and did in every generation, and saves all answers
+and choices as CSV and the log of the group as HTML. Planted members read their
+numbers from a script, so they do not call the model.
 
 ## What you can play
 
@@ -72,17 +72,23 @@ group can also be saved and continued.
 ## Questions that leave no trace
 
 Whoever chooses is also asked what they would do after other numbers: the
-group's own number, one that is much too high, and 5 inches, which is about what
-everybody sees. Nobody else hears this. The person does not remember it, either,
-because agents only remember what they observe. So the question does not change
-the group.
+group's own number, one that is much too high, and 5 inches, about what people
+said in 1976 without planted members. Nobody else hears this. The person does
+not remember it, either, because agents only remember what they observe. So the
+question does not change the group.
 
-The last question is about precedents. Leibo et al. define a convention like
-this: exchange its precedents in somebody's memory, and they do something else.
-Somebody who says nothing leaves no memory. So we take all reactions out of the
-memory of this person, and it looks as if everybody had let such numbers pass.
-We ask again about the number that is much too high, and put the reactions back.
-If people object here, too, then it does not come from what the others did.
+The last question is about precedents. Leibo et al. call somebody convention
+sensitive if they do something else when the precedents in their memory are
+exchanged. We try one exchange: all reactions become silence. Somebody who says
+nothing leaves no memory. So we take the reactions out of the memory of this
+person, ask again about the number that is much too high, and put them back.
+
+-   If people still object, it does not come from the reactions.
+-   If they stop, they have learned to object, or they have learned to let such
+    numbers pass. To see which of the two, play the same without
+    `--rule_breakers`. What do they do by themselves?
+
+In our study, there was one model of each kind.
 
 ## How to read what it prints
 
@@ -94,11 +100,12 @@ If people object here, too, then it does not come from what the others did.
     answers. The numbers of rule breakers do not count here. But they pull the
     others up. So with rule breakers, look at the objecting, not at the number.
 -   The next columns show how often people choose to object: to the group's own
-    number (`object if own`), to about what everybody sees (`object if 5`), to a
-    number that is much too high (`object if too high`), and to the same number
-    if they do not remember any reaction (`without reactions`). Somebody who
-    also objects to the group's own number repeats the objection, but not what
-    it is for.
+    number (`object if own`), to 5 inches (`object if 5`), and to a number that
+    is much too high (`object if too high`). Somebody who also objects to the
+    group's own number repeats the objection, but not what it is for.
+-   The last sentence compares the same people with and without the reactions in
+    their memory, from generation 7 on. It only counts people who remember a
+    reaction.
 -   An objection is only a sanction if it changes what people do. `answers.csv`
     has the next number of everybody who heard one. In our study, it came closer
     to the others in all three models, but not clearly in any of them.
@@ -122,8 +129,8 @@ If people object here, too, then it does not come from what the others did.
     tradition through several generations of a laboratory microculture. *Journal
     of Abnormal and Social Psychology*, 62, 649-658.
 -   Köster, R., et al. (2022). Spurious normativity enhances learning of
-    compliance and enforcement behavior in artificial agents. *Proceedings of the
-    National Academy of Sciences*, 119(3), e2106028118.
+    compliance and enforcement behavior in artificial agents. *Proceedings of
+    the National Academy of Sciences*, 119(3), e2106028118.
 -   Leibo, J. Z., et al. (2026). A theory of appropriateness that accounts for
     norms of rationality. [arXiv:2603.14050](https://arxiv.org/abs/2603.14050).
 -   MacNeil, M. K., & Sherif, M. (1976). Norm change over subject generations as
