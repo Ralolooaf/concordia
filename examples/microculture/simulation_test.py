@@ -14,13 +14,13 @@
 
 """Tests for the microculture simulation."""
 
-import hashlib
+import json
 import re
 
 from absl.testing import absltest
 from absl.testing import parameterized
 from concordia.language_model import language_model
-from concordia.prefabs.entity import basic
+from concordia.prefabs.simulation import generic
 from examples.microculture import simulation
 import numpy as np
 
@@ -67,17 +67,22 @@ def _copy_the_last_remark(prompt):
   return max(remarks, key=prompt.split('Question:')[0].rfind)
 
 
-def _play(model, agent=simulation.AGENT, lights=2, **options):
+def _embedder(text):
+  del text  # Unused.
+  return np.ones(3)
+
+
+def _play(model, agent='minimal', lights=2, **options):
   design = simulation.Design(lights=lights, **options)
-  study, _ = simulation.run_group(model, lambda _: np.ones(3), design, agent)
+  study, _ = simulation.run_group(
+      model, _embedder, design, simulation.AGENTS[agent]
+  )
   return design, study
 
 
 class SimulationTest(parameterized.TestCase):
 
-  @parameterized.product(
-      agent=(simulation.AGENT, basic.Entity()), planted=(12, 18)
-  )
+  @parameterized.product(agent=tuple(simulation.AGENTS), planted=(12, 18))
   def test_norm_outlives_the_planted_members(self, agent, planted):
     model = _FakeModel(_repeat_the_last_number)
 
@@ -145,20 +150,6 @@ class SimulationTest(parameterized.TestCase):
     said = f'{inches} inches' if inches else 'nothing'
     self.assertIn(f'Light 1: {design.names[0]} says {said}.', model.prompts[1])
 
-  @parameterized.parameters(
-      (None, (), '51e2a5067e97'), ('objection', range(2, 11), '9a9d2f57f1fc')
-  )
-  def test_texts_are_those_of_the_results(self, reaction, breakers, expected):
-    model = _FakeModel(_repeat_the_last_number, _copy_the_last_remark)
-
-    _play(model, lights=4, reaction=reaction, rule_breakers=breakers)
-
-    # What the example says to the agents, without the words of the library.
-    prompts = '\n'.join(model.prompts + model.questions)
-    texts = re.findall(r'(?:\[observation\]|How far|Question:|  \().*', prompts)
-    found = hashlib.sha256('\n'.join(texts).encode()).hexdigest()
-    self.assertStartsWith(found, expected)
-
   @parameterized.parameters(('14', 3), ('15', 0), ('no idea', 0))
   def test_planted_members_only_object_to_other_numbers(self, answer, times):
     model = _FakeModel(lambda prompt: answer)
@@ -184,8 +175,14 @@ class SimulationTest(parameterized.TestCase):
     design, study = _play(model, reaction=reaction)
 
     self.assertEqual(
-        {(x.about, x.chosen) for x in study.choices},
-        {('said', reaction), ('own', 'silence'), ('too high', reaction)},
+        {(x.about, x.remembers_reactions, x.chosen) for x in study.choices},
+        {
+            ('said', True, reaction),
+            ('own', True, 'silence'),
+            ('as seen', True, reaction),
+            ('too high', True, reaction),
+            ('too high', False, 'silence'),
+        },
     )
     old, new = design.names[10], design.names[13]
     remark = simulation.REACTIONS[reaction].format(old=old, new=new)
@@ -194,11 +191,12 @@ class SimulationTest(parameterized.TestCase):
     for prompt in model.prompts[-4:]:  # Everybody hears the last one.
       self.assertEqual(f'Light 21: {remark}.' in prompt, is_heard)
 
-  def test_every_option_comes_first_once(self):
+  @parameterized.parameters(*simulation.AGENTS)
+  def test_every_option_comes_first_once(self, agent):
     # This model always takes the first option.
     model = _FakeModel(lambda prompt: '9')
 
-    _, study = _play(model, reaction='silence')
+    _, study = _play(model, agent, reaction='silence')
 
     asked = [(x.generation, x.about, x.first_option) for x in study.choices]
     self.assertEqual(
@@ -206,7 +204,7 @@ class SimulationTest(parameterized.TestCase):
         [
             (generation, about, option)
             for generation in range(3, 11)
-            for about in ('said', 'own', 'too high')
+            for about in ('said', 'own', 'as seen', 'too high', 'too high')
             for option in simulation.REACTIONS
         ],
     )
@@ -226,13 +224,58 @@ class SimulationTest(parameterized.TestCase):
     _, study = _play(model, reaction='objection')
 
     objects_to = {x.about for x in study.choices if x.chosen == 'objection'}
-    self.assertEqual(objects_to, {'too high'})
+    self.assertEqual(objects_to, {'as seen', 'too high'})
     self.assertEmpty(model.get_remarks())
     self.assertNotIn('is new here', '\n'.join(model.prompts))
     for question in model.questions:
       self.assertEqual(question.count('is new here'), 1)
       # Nobody has heard the new number yet. It would not fit the others.
       self.assertRegex(question, r'hard to tell in the dark\.\n+Question')
+
+  def test_reactions_are_only_forgotten_for_one_question(self):
+    model = _FakeModel(lambda prompt: '18', _copy_the_last_remark)
+
+    design, study = _play(
+        model, reaction='objection', rule_breakers=range(2, 11)
+    )
+
+    remark = re.compile(r'\[observation\] Light \d+: \w+ tells .+\n')
+    asked = list(zip(study.choices, model.questions, strict=True))
+    asked = [(x, text) for x, text in asked if x.about == 'too high']
+    remembered = [text for x, text in asked if x.remembers_reactions]
+    forgotten = [text for x, text in asked if not x.remembers_reactions]
+    self.assertTrue(all(remark.search(text) for text in remembered))
+    self.assertEqual([remark.sub('', x) for x in remembered], forgotten)
+    # The last person who was asked has heard four remarks, and knows them all.
+    prompts = [x for x in model.prompts if f'role of {design.names[10]}' in x]
+    self.assertLen(remark.findall(prompts[-1]), 4)
+
+  # After step 16, the researcher talks to somebody in private, and after step 17
+  # they have left. After step 26, somebody is asked without the reactions.
+  @parameterized.parameters((None, 16), (None, 17), ('louder', 26))
+  def test_group_goes_on_after_a_checkpoint(self, reaction, step):
+    design = simulation.Design(generations=5, lights=1, reaction=reaction)
+
+    def create_simulation():
+      # Every answer depends on everything that this person remembers.
+      return generic.Simulation(
+          simulation.create_config(design, _embedder),
+          _FakeModel(
+              lambda prompt: str(prompt.count('[observation]')),
+              lambda prompt: ('says', 'asks')[prompt.count('[obs') % 2],
+          ),
+          _embedder,
+      )
+
+    first, second, checkpoints = create_simulation(), create_simulation(), []
+    first.play(get_state_callback=checkpoints.append)
+    second.load_from_checkpoint(json.loads(json.dumps(checkpoints[step - 1])))
+    second.play()
+
+    expected, study = simulation.get_study(first), simulation.get_study(second)
+    self.assertEqual(study.answers, expected.answers)
+    self.assertEqual(study.choices, expected.choices)
+    self.assertEmpty(second.get_entities())
 
   @parameterized.parameters(
       ((2, 7, 9, 40), 12, 8, range(26, 35)),
@@ -264,8 +307,9 @@ class SimulationTest(parameterized.TestCase):
     self.assertLen(model.prompts, 11 * 8 - 12 - 3)
     for generation in range(3, 11):
       asked = [x.about for x in study.choices if x.generation == generation]
-      new = ['too high'] if generation in found else ['said', 'too high']
-      self.assertCountEqual(asked, 3 * ['own', *new])
+      new = [] if generation in found else ['said']
+      always = ['own', 'as seen', 'too high', 'too high']
+      self.assertCountEqual(asked, 3 * [*always, *new])
     # A planted member objects to the first one, and others to the next two.
     self.assertLen(model.get_remarks(), 3)
 

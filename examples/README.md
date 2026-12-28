@@ -68,9 +68,10 @@ add a row to the relevant table below as part of your pull request.
 :                                                                   : light moves in   :                                                :
 :                                                                   : the dark.        :                                                :
 :                                                                   : Planted members  :                                                :
-:                                                                   : start a false    :                                                :
-:                                                                   : norm, and can    :                                                :
-:                                                                   : object to other  :                                                :
+:                                                                   : start an         :                                                :
+:                                                                   : arbitrary norm,  :                                                :
+:                                                                   : and can object   :                                                :
+:                                                                   : to other         :                                                :
 :                                                                   : numbers. Then    :                                                :
 :                                                                   : everybody is     :                                                :
 :                                                                   : replaced one by  :                                                :

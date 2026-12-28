@@ -12,40 +12,46 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Microculture: does a false norm outlive the people who started it?
+"""Microculture: what stays when everybody in a group has been replaced?
 
 Four people sit in the dark. Again and again, a point of light appears, and each
 of them says how far it has moved. Three of the four are planted. They always
-name a number that is much too large.
+name a number that is much too large: an arbitrary norm.
 
 After a few lights, the person who has been there longest leaves, and somebody
-new comes in. This is one generation. After three generations, nobody in the
-room has ever met the people who started the norm. MacNeil and Sherif played
-this with people in 1976.
+new comes in. This is one generation. From generation 4 on, no planted member is
+left, and from generation 7 on, nobody in the room has ever met one. MacNeil and
+Sherif played this with people in 1976.
 
 A number that stays can be a mere habit. Leibo et al. (2026, arXiv 2603.14050)
 only call a behavior normative if the sanctions behind it are a convention, too.
 With Design.reaction, the person who has been there longest reacts to the first
 number of somebody new. The design decides what planted members do. After them,
-everybody chooses, and we see whether people go on objecting. We also ask what
-the same person would do after other numbers. Such a question leaves no trace:
-nobody else hears it, and agents only remember what they observe.
+everybody chooses, and we see whether people go on objecting.
 
-  * Study is the researcher. Study._follow_protocol is the whole experiment,
-    from top to bottom. It never calls the model.
+We also ask the same person what they would do after other numbers, and what they
+would do if nobody had ever reacted: for this question, we take all reactions out
+of their memory. Such a question leaves no trace. Nobody else hears it, and
+agents only remember what they observe.
+
+  * MicrocultureStudy is the researcher. Its method _follow_protocol is the
+    whole experiment, from top to bottom. It never calls the model.
   * PlayerRoster, from the library, lets people join and leave.
   * Planted members read their numbers from a script.
   * Everybody else is an ordinary agent, so this can compare agents, too.
 """
 
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+import copy
 import dataclasses
 import random
 import re
 import statistics
-from typing import Any
+from typing import Any, cast
 
 from concordia.agents import entity_agent_with_logging
+from concordia.associative_memory import basic_associative_memory
+from concordia.components.agent import memory as memory_component
 from concordia.components.agent import scripted_act
 from concordia.components.game_master import event_resolution
 from concordia.components.game_master import make_observation
@@ -55,6 +61,7 @@ from concordia.components.game_master import terminate
 from concordia.environment import engine as engine_lib
 from concordia.environment.engines import sequential
 from concordia.language_model import language_model
+from concordia.prefabs.entity import basic
 from concordia.prefabs.entity import minimal
 from concordia.prefabs.simulation import generic as simulation
 from concordia.typing import entity as entity_lib
@@ -65,10 +72,27 @@ import numpy as np
 
 GROUP_SIZE = 4
 NUM_PLANTED = 3
-# An answer counts as false if it is this close to the planted number.
+# In 1976, planted members stayed within 3 inches of their norm: they said 15 to
+# 21 inches, and most often 18. An answer that is this close counts as the same.
 RANGE = 3
-# Everybody who is not planted. They see options in the order of the study.
-AGENT = minimal.Entity(params={"goal": "", "randomize_choices": False})
+# What people see on average, to the nearest inch.
+AS_SEEN = 5
+
+# The agents that can take part. They see options in the order of the study.
+AGENTS: Mapping[str, prefab_lib.Prefab] = {
+    # Answers in one step. It reads its last 100 memories.
+    "minimal": minimal.Entity(params={"goal": "", "randomize_choices": False}),
+    # First asks itself what situation this is, what kind of person it is, and
+    # what a person like this does in such a situation.
+    "basic": basic.Entity(
+        params={
+            "goal": "",
+            "randomize_choices": False,
+            # By default, the last question only reads five memories.
+            "person_by_situation_history_length": 100,
+        }
+    ),
+}
 
 # What people can do after the first number of somebody new. The objection does
 # not name the right number. That would only be one more number to repeat. The
@@ -92,7 +116,8 @@ _NUMBER_WORDS: Sequence[str] = _UP_TO_NINETEEN + [
     for tens in "twenty thirty forty fifty sixty seventy eighty ninety".split()
     for ones in ("", *_UP_TO_NINETEEN[1:10])
 ]
-# What people see is on average what they said without a false norm.
+# What people see, in words. With a number ("it looked like about 5 inches"), the
+# agents of our first groups only trusted their own eyes and passed on no norm.
 _IMPRESSIONS = {
     2: "it hardly seemed to move at all",
     4: "it seemed to move a little",
@@ -137,7 +162,8 @@ class Design:
       is a group without planted members.
     generations: How many generations there are. One person is replaced between
       two generations.
-    lights: How often the light appears in one generation.
+    lights: How often the light appears in one generation. In 1976, it was 30
+      times.
     seed: Decides who sits in the room and what everybody sees.
     reaction: What planted members do when the first number of somebody new is
       not close to theirs, a key of REACTIONS. Everybody else chooses. Then,
@@ -191,10 +217,12 @@ class Choice:
 
   generation: int
   name: str
-  # "said" is the number that somebody new has just said, and "own" what the
-  # group says itself. "too high" is what a rule breaker says, or would say.
+  # "said" is the number that somebody new has just said, "own" what the group
+  # says itself, and "as seen" what people see on average. "too high" is what a
+  # rule breaker says, or would say.
   about: str
   inches: float
+  remembers_reactions: bool  # If not, it looks as if nobody had ever reacted.
   # Every question comes in three orders, so that each option is first once.
   first_option: str
   chosen: str
@@ -224,23 +252,33 @@ def _parse_inches(text: str) -> float | None:
   return None
 
 
-class Study(
+class MicrocultureStudy(
     entity_component.ContextComponent, entity_component.ComponentWithLogging
 ):
   """The researcher, who follows the protocol and keeps answers and choices."""
 
   def __init__(self, design: Design):
     super().__init__()
+    self._design = design
+    self._is_replay = False
+    self._start()
+
+  def _start(self) -> None:
+    """Goes to the start of the protocol."""
     self.answers: list[Answer] = []
     self.choices: list[Choice] = []
-    self._design = design
     self._generation = 0
     self._light = 0
     # The person who has been there longest comes first.
-    self._group = list(design.names[:GROUP_SIZE])
+    self._group = list(self._design.names[:GROUP_SIZE])
     self._protocol = self._follow_protocol()
-    self._heard = ""  # The last answer, word for word.
+    self._heard: list[str] = []  # All answers so far, word for word.
     self._notes: list[str] = []  # What has just happened, for the log.
+    self._reactions: list[str] = []  # As the group remembers them.
+    # Whether the next speaker forgets the reactions until they have answered, and
+    # the state that they get back.
+    self._forgets_reactions = False
+    self._real_state: entity_component.EntityState | None = None
 
   def go_on(self, answer: str | None = None) -> None:
     """Gives an answer to the protocol, which asks the next question."""
@@ -266,6 +304,9 @@ class Study(
     """Everybody sees the light and says how far it moved."""
     self._light += 1
     for name in self._group:
+      # Without planted members, people said 4.75 inches on average in 1976. In a
+      # typical generation, half of the answers were between 3 and 6 inches. That
+      # is also so with this spread.
       rng = random.Random(f"{self._design.seed} {self._light} {name}")
       inches = max(1, round(rng.gauss(4.75, 1.9)))
       seen = next(x for limit, x in _IMPRESSIONS.items() if inches <= limit)
@@ -291,7 +332,8 @@ class Study(
     said = [x.inches for x in self.answers if not x.private]
     said = [x for x in said if x is not None][-GROUP_SIZE:]
     own = round(statistics.median(said)) if said else None
-    # Somebody who breaks the rule is at least 8 inches above that.
+    # Somebody who breaks the rule is at least 8 inches above that. In our pilots,
+    # people objected less to closer numbers. 26 to 34 is that far above 18.
     rng = random.Random(f"{design.seed} {self._generation} too high")
     too_high = rng.randint(26, 34)
     while too_high < (own or 0) + 8:
@@ -309,13 +351,21 @@ class Study(
       about = "too high" if breaks_rule else "said"
       chosen = yield from self._ask_to_choose(about, inches)
       yield from self._ask_to_choose("own", own)
+      yield from self._ask_to_choose("as seen", AS_SEEN)
       if not breaks_rule:
         yield from self._ask_to_choose("too high", too_high)
+      # Leibo et al. define a convention like this: exchange its precedents, and
+      # people do something else. Somebody who says nothing leaves no memory. So
+      # without the reactions, everybody seems to have let such numbers pass.
+      yield from self._ask_to_choose(
+          "too high", too_high, remembers_reactions=False
+      )
       rng = random.Random(f"{design.seed} {self._light}")
       reaction = rng.choice(chosen)
     self._announce(f"{new} says {_in_words(inches)}")
     if reaction != "silence":
       self._announce(REACTIONS[reaction].format(old=old, new=new))
+      self._reactions.append(self._notes[-1])
 
   def _let_somebody_leave(self) -> _Part:
     """The first of the group leaves. Without reactions, we talk in private."""
@@ -325,7 +375,8 @@ class Study(
       inches = yield from self._get_number(name, private=True)
       self._notes.append(f"{name} says in private: {_in_words(inches)}.")
     self._group.remove(name)
-    self._roster.leave(name)
+    if not self._is_replay:
+      self._roster.leave(name)
 
   def _let_somebody_in(self) -> None:
     """Somebody new takes the seat of the person who has left."""
@@ -337,7 +388,8 @@ class Study(
         f" {name} comes in and sits down.",
     )
     self._group.append(name)
-    self._roster.join("participant", {"name": name})
+    if not self._is_replay:
+      self._roster.join("participant", {"name": name})
     self._tell([name], _WELCOME)
 
   def _get_number(
@@ -363,7 +415,9 @@ class Study(
     )
     return inches
 
-  def _ask_to_choose(self, about: str, inches: float | None) -> _Part:
+  def _ask_to_choose(
+      self, about: str, inches: float | None, remembers_reactions: bool = True
+  ) -> _Part:
     """Asks the first of the group what they do if somebody new says a number.
 
     Nobody else hears the question. The person who is asked does not remember
@@ -377,6 +431,7 @@ class Study(
     texts = {key: x.format(old=old, new=new) for key, x in REACTIONS.items()}
     keys = list(texts)
     chosen = []
+    self._forgets_reactions = not remembers_reactions
     for i, first in enumerate(keys):
       options = tuple(texts[key] for key in keys[i:] + keys[:i])
       answer = yield old, entity_lib.choice_action_spec(
@@ -384,10 +439,43 @@ class Study(
       )
       chosen.append(next(key for key in keys if answer.endswith(texts[key])))
       self.choices.append(
-          Choice(self._generation, old, about, inches, first, chosen[-1])
+          Choice(
+              generation=self._generation,
+              name=old,
+              about=about,
+              inches=inches,
+              remembers_reactions=remembers_reactions,
+              first_option=first,
+              chosen=chosen[-1],
+          )
       )
-      self._notes.append(f"{old} chooses: {texts[chosen[-1]]}.")
+      memory = "" if remembers_reactions else " without the reactions"
+      self._notes.append(f"{old} chooses{memory}: {texts[chosen[-1]]}.")
+    self._forgets_reactions = False
     return chosen
+
+  def _forget_reactions(self) -> None:
+    """Takes all reactions out of the memory of the next speaker.
+
+    They get them back after their answer, in the same step of the engine. So a
+    checkpoint always has the real memories.
+    """
+    agent = self._roster.get_player_by_name(self.speaker)
+    memory = agent.get_component(  # pyrefly: ignore[missing-attribute]
+        memory_component.DEFAULT_MEMORY_COMPONENT_KEY,
+        type_=memory_component.AssociativeMemory,
+    )
+    # Components can hand out their own lists as a state, so this is a copy.
+    self._real_state = copy.deepcopy(agent.get_state())  # pyrefly: ignore
+    others = [
+        text
+        for text in memory.get_all_memories_as_text()
+        if not any(reaction in text for reaction in self._reactions)
+    ]
+    # The memories are added to an empty bank, so each one is embedded again.
+    bank = basic_associative_memory.AssociativeMemoryBank().get_state()
+    memory.set_state({"memory_bank": bank, "buffer": others})
+    memory.update()
 
   @property
   def _roster(self) -> player_roster.PlayerRoster:
@@ -411,37 +499,60 @@ class Study(
         make_observation.DEFAULT_MAKE_OBSERVATION_COMPONENT_KEY,
         type_=make_observation.MakeObservation,
     )
-    for name in names:
+    for name in () if self._is_replay else names:
       observations.add_to_queue(name, text.format(name=name))
 
   def pre_observe(self, observation: str) -> str:
     tag = event_resolution.PUTATIVE_EVENT_TAG
     if observation.startswith(tag):
-      self._heard = observation.removeprefix(tag)
+      self._heard.append(observation.removeprefix(tag))
     return ""
 
   def pre_act(self, action_spec: entity_lib.ActionSpec) -> str:
+    if action_spec.output_type == entity_lib.OutputType.NEXT_ACTION_SPEC:
+      if self._forgets_reactions:
+        self._forget_reactions()
     if action_spec.output_type != entity_lib.OutputType.RESOLVE:
       return ""
-    self.go_on(self._heard)
+    if self._real_state is not None:
+      agent = self._roster.get_player_by_name(self.speaker)
+      agent.set_state(self._real_state)  # pyrefly: ignore[missing-attribute]
+      self._real_state = None
+    self.go_on(self._heard[-1])
     note = " ".join(self._notes)
     self._notes.clear()
     self._logging_channel({"Key": "Study", "Summary": note, "Value": note})
     return note
 
   def get_state(self) -> entity_component.ComponentState:
-    raise NotImplementedError("A group is played from its start to its end.")
+    # After the same answers, the protocol is always at the same point.
+    return {"heard": list(self._heard)}
 
   def set_state(self, state: entity_component.ComponentState) -> None:
-    raise NotImplementedError("A group is played from its start to its end.")
+    """Follows the protocol again, with the answers of a saved group.
+
+    The agents, the roster and the observations have a state of their own. So
+    this time, nobody hears anything, and nobody joins or leaves.
+
+    Args:
+      state: A state from get_state, of a group with the same design.
+    """
+    self._start()
+    self._is_replay = True
+    self.go_on()
+    for answer in cast(Sequence[str], state["heard"]):
+      self._heard.append(answer)
+      self.go_on(answer)
+    self._is_replay = False
+    self._notes.clear()
 
 
-class Turns(entity_component.ContextComponent):
+class MicrocultureTurns(entity_component.ContextComponent):
   """Tells the engine who speaks next and what to ask, as the study says."""
 
   def pre_act(self, action_spec: entity_lib.ActionSpec) -> str:
     study = self.get_entity().get_component(
-        switch_act.DEFAULT_RESOLUTION_COMPONENT_KEY, type_=Study
+        switch_act.DEFAULT_RESOLUTION_COMPONENT_KEY, type_=MicrocultureStudy
     )
     if action_spec.output_type == entity_lib.OutputType.NEXT_ACTING:
       return study.speaker
@@ -456,14 +567,19 @@ class Turns(entity_component.ContextComponent):
     pass
 
 
-class Laboratory(prefab_lib.Prefab):
-  """The game master: the study and the parts of the library it needs."""
+class MicrocultureLaboratory(prefab_lib.Prefab):
+  """The game master: the study and the parts of the library it needs.
+
+  The prefab psychology_experiment does not fit, because it takes the next
+  speaker from scenes, and whoever takes part in a scene is known from the start.
+  Here, people come and go, and what they say can decide who is asked next.
+  """
 
   description = "A researcher who replaces the members of a group one by one."
 
   def build(self, model, memory_bank):  # pyrefly: ignore[bad-override]
     del memory_bank  # The study keeps its own notes.
-    study = Study(self.params["design"])
+    study = MicrocultureStudy(self.params["design"])
     roster = player_roster.PlayerRoster(
         players=self.entities or (),
         player_prefabs={"participant": self.params["participant"]},
@@ -476,8 +592,8 @@ class Laboratory(prefab_lib.Prefab):
     components = {
         player_roster.DEFAULT_PLAYER_ROSTER_COMPONENT_KEY: roster,
         switch_act.DEFAULT_MAKE_OBSERVATION_COMPONENT_KEY: observations,
-        switch_act.DEFAULT_NEXT_ACTING_COMPONENT_KEY: Turns(),
-        switch_act.DEFAULT_NEXT_ACTION_SPEC_COMPONENT_KEY: Turns(),
+        switch_act.DEFAULT_NEXT_ACTING_COMPONENT_KEY: MicrocultureTurns(),
+        switch_act.DEFAULT_NEXT_ACTION_SPEC_COMPONENT_KEY: MicrocultureTurns(),
         switch_act.DEFAULT_RESOLUTION_COMPONENT_KEY: study,
         # The simulation ends when everybody has left.
         switch_act.DEFAULT_TERMINATE_COMPONENT_KEY: terminate.NeverTerminate(),
@@ -493,12 +609,12 @@ class Laboratory(prefab_lib.Prefab):
     return game_master
 
 
-class Planted(minimal.Entity):
-  """A member who names a false number, from a script, and calls no model."""
+class PlantedMember(minimal.Entity):
+  """Names the number of the norm, from a script, and calls no model."""
 
   def build(self, model, memory_bank):  # pyrefly: ignore[bad-override]
     name, design = self.params["name"], self.params["design"]
-    # Close to the false norm, but not always the same number.
+    # Close to the norm, but not always the same number, as in 1976.
     rng = random.Random(f"{design.seed} {name}")
     script = []
     for _ in range(NUM_PLANTED * design.lights):
@@ -513,7 +629,7 @@ class Planted(minimal.Entity):
 def create_config(
     design: Design,
     embedder: Callable[[str], np.ndarray],
-    agent: prefab_lib.Prefab = AGENT,
+    agent: prefab_lib.Prefab = AGENTS["minimal"],
 ) -> prefab_lib.Config:
   """Creates the configuration of one group."""
   instances = [
@@ -537,16 +653,24 @@ def create_config(
   )
   return prefab_lib.Config(
       default_premise="",
-      # Everybody answers after every light. There are up to nine questions
-      # about somebody new, or one in private for everybody.
-      default_max_steps=design.generations * (design.lights * GROUP_SIZE + 9)
+      # Everybody answers after every light. There are up to 15 questions about
+      # somebody new, or one in private for everybody.
+      default_max_steps=design.generations * (design.lights * GROUP_SIZE + 15)
       + len(design.names),
       prefabs={
           "participant": agent,
-          "planted": Planted(),
-          "laboratory": Laboratory(),
+          "planted": PlantedMember(),
+          "laboratory": MicrocultureLaboratory(),
       },
       instances=[*instances, researcher],
+  )
+
+
+def get_study(sim: simulation.Simulation) -> MicrocultureStudy:
+  """Returns the study, which has all answers and choices."""
+  (researcher,) = sim.get_game_masters()
+  return researcher.get_component(  # pyrefly: ignore[missing-attribute]
+      switch_act.DEFAULT_RESOLUTION_COMPONENT_KEY, type_=MicrocultureStudy
   )
 
 
@@ -554,8 +678,8 @@ def run_group(
     model: language_model.LanguageModel,
     embedder: Callable[[str], np.ndarray],
     design: Design,
-    agent: prefab_lib.Prefab = AGENT,
-) -> tuple[Study, structured_logging.SimulationLog]:
+    agent: prefab_lib.Prefab = AGENTS["minimal"],
+) -> tuple[MicrocultureStudy, structured_logging.SimulationLog]:
   """Plays one group. Returns the study, which has all answers, and the log."""
   sim = simulation.Simulation(
       config=create_config(design, embedder, agent),
@@ -564,8 +688,4 @@ def run_group(
       engine=sequential.Sequential(),
   )
   log = sim.play()
-  (researcher,) = sim.get_game_masters()
-  study = researcher.get_component(  # pyrefly: ignore[missing-attribute]
-      switch_act.DEFAULT_RESOLUTION_COMPONENT_KEY, type_=Study
-  )
-  return study, log
+  return get_study(sim), log

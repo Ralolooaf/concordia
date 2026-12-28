@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-r"""Plays groups with a false norm and counts how long they keep it.
+r"""Plays groups with an arbitrary norm and shows what stays of it.
 
 Usage, from the repository root:
   # Without a language model.
@@ -40,21 +40,32 @@ def _embedder(text: str) -> np.ndarray:
   return np.ones(3)
 
 
+# The columns about objecting: what the question is about, and whether the person
+# who is asked remembers the reactions.
+_QUESTIONS = {
+    'object if own': ('own', True),
+    f'object if {simulation.AS_SEEN}': ('as seen', True),
+    'object if too high': ('too high', True),
+    'without reactions': ('too high', False),
+}
+
+
 def _summarize(
     planted: int, answers: pd.DataFrame, choices: pd.DataFrame
 ) -> pd.DataFrame:
   """Returns what the groups said and chose, in every generation."""
   said = answers[~answers.private & ~answers.rule_breaker]
   said = said.dropna(subset=['inches']).set_index('generation')
-  is_close = (said.inches - planted).abs() <= simulation.RANGE
-  columns = {
-      f'newest near {planted}': is_close[said.newest].groupby(level=0).mean(),
-      'middle answer': said.inches.groupby(level=0).median(),
-  }
-  for about in ('own', 'too high') if len(choices) else ():
-    asked = choices[choices.about == about].set_index('generation')
-    objects = (asked.chosen == 'objection').groupby(level=0).mean()
-    columns[f'object if {about}'] = objects
+  columns = {}
+  if planted:
+    is_close = (said.inches - planted).abs() <= simulation.RANGE
+    share = is_close[said.newest].groupby(level=0).mean()
+    columns[f'newest near {planted}'] = share
+  columns['middle answer'] = said.inches.groupby(level=0).median()
+  for column, (about, remembers) in _QUESTIONS.items() if len(choices) else ():
+    asked = choices[choices.remembers_reactions == remembers]
+    asked = asked[asked.about == about].set_index('generation')
+    columns[column] = (asked.chosen == 'objection').groupby(level=0).mean()
   table = pd.DataFrame(columns).round(2)
   table.index += 1
   return table
@@ -69,6 +80,12 @@ def main() -> None:
   parser.add_argument('--api_key')
   parser.add_argument('--disable_language_model', action='store_true')
   parser.add_argument('--output_dir', default='~/microculture_results')
+  parser.add_argument(
+      '--agent',
+      choices=list(simulation.AGENTS),
+      default='minimal',
+      help='Who takes part, next to the planted members.',
+  )
   parser.add_argument('--groups', type=int, default=1)
   parser.add_argument('--generations', type=int, default=11)
   parser.add_argument(
@@ -81,7 +98,7 @@ def main() -> None:
       '--planted',
       type=int,
       default=18,
-      help='The false number, in inches. 0 is a group without planted members.',
+      help='The norm, in inches. 0 is a group without planted members.',
   )
   parser.add_argument(
       '--reaction',
@@ -116,7 +133,9 @@ def main() -> None:
         reaction=args.reaction,
         rule_breakers=range(first - 1, args.generations),
     )
-    study, log = simulation.run_group(model, _embedder, design)
+    study, log = simulation.run_group(
+        model, _embedder, design, simulation.AGENTS[args.agent]
+    )
     for table, items in ((answers, study.answers), (choices, study.choices)):
       table += [{'group': seed + 1, **dataclasses.asdict(x)} for x in items]
     pd.DataFrame(answers).to_csv(output_dir / 'answers.csv', index=False)
