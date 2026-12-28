@@ -69,13 +69,12 @@ add a row to the relevant table below as part of your pull request.
 :                                                                   : the dark.        :                                                :
 :                                                                   : Planted members  :                                                :
 :                                                                   : start a false    :                                                :
-:                                                                   : norm, and then   :                                                :
+:                                                                   : norm, and can    :                                                :
+:                                                                   : object to other  :                                                :
+:                                                                   : numbers. Then    :                                                :
 :                                                                   : everybody is     :                                                :
 :                                                                   : replaced one by  :                                                :
-:                                                                   : one. Next to the :                                                :
-:                                                                   : results with     :                                                :
-:                                                                   : people from      :                                                :
-:                                                                   : 1976.            :                                                :
+:                                                                   : one. What stays? :                                                :
 | [social_media](social_media/)                                     | Agents posting   | `python -m examples.social_media.run`          |
 :                                                                   : and replying on  :                                                :
 :                                                                   : a Reddit-like    :                                                :

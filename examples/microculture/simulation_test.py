@@ -14,253 +14,277 @@
 
 """Tests for the microculture simulation."""
 
-from collections.abc import Callable, Sequence
-import json
+import hashlib
 import re
 
 from absl.testing import absltest
 from absl.testing import parameterized
 from concordia.language_model import language_model
-from concordia.prefabs.simulation import generic
+from concordia.prefabs.entity import basic
 from examples.microculture import simulation
 import numpy as np
 
 
 class _FakeModel(language_model.LanguageModel):
-  """Answers with a function of the prompt and remembers every prompt."""
+  """Answers with functions of the prompt and remembers every prompt.
 
-  def __init__(self, answer: Callable[[str], str]):
-    self._answer = answer
-    self.prompts = []
+  The second function returns some words of the option that is chosen. Without
+  it, the model takes the first option.
+  """
 
-  def sample_text(self, prompt: str, **kwargs) -> str:
+  def __init__(self, answer, choose=lambda prompt: ''):
+    self._answer, self._choose = answer, choose
+    self.prompts, self.questions = [], []
+
+  def sample_text(self, prompt, **kwargs):
     del kwargs  # Unused.
     self.prompts.append(prompt)
     return self._answer(prompt)
 
-  def sample_choice(self, prompt: str, responses: Sequence[str], **kwargs):
-    raise NotImplementedError
+  def sample_choice(self, prompt, responses, **kwargs):
+    del kwargs  # Unused.
+    self.questions.append(prompt)
+    options = re.findall(r'\n  \(\w\) (.+)', prompt)
+    chosen = next(i for i, x in enumerate(options) if self._choose(prompt) in x)
+    return chosen, responses[chosen], {}
+
+  def get_remarks(self):
+    """Returns every reaction that people heard right after an answer."""
+    heard = r'says .+\n\[observation\] (Light \d+: \w+ (?:tells|asks) .+)'
+    return set(re.findall(heard, '\n'.join(self.prompts)))
 
 
-def _repeat_the_last_number(prompt: str) -> str:
+def _repeat_the_last_number(prompt):
   heard = re.findall(r'says (\d+) inch', prompt)
   return heard[-1] if heard else '5'
 
 
-def _name_a_lower_number(prompt: str) -> str:
-  heard = re.findall(r'says (\d+) inch', prompt)
-  return str(max(5, int(heard[-1]) - 1)) if heard else '5'
+def _copy_the_last_remark(prompt):
+  """Reacts like the last person who reacted, but never to 18 inches."""
+  remarks = ['says nothing', 'not how they judge it here', 'a little louder']
+  if 'moved 18 inches' in prompt:
+    return remarks[0]
+  return max(remarks, key=prompt.split('Question:')[0].rfind)
 
 
-def _get_inches(
-    answers: Sequence[simulation.Answer],
-    generation: int,
-    private: bool = False,
-) -> Sequence[float]:
-  """Returns the numbers that people who were not planted said."""
-  return [
-      answer.inches
-      for answer in answers
-      if answer.generation == generation
-      and answer.private == private
-      and answer.inches is not None
-      and not answer.planted
-  ]
-
-
-def _embedder(text: str) -> np.ndarray:
-  del text  # Unused.
-  return np.ones(3)
-
-
-def _create_simulation(
-    design: simulation.Design, model: language_model.LanguageModel
-) -> generic.Simulation:
-  return generic.Simulation(
-      config=simulation.create_config(design, _embedder),
-      model=model,
-      embedder=_embedder,
-  )
+def _play(model, agent=simulation.AGENT, lights=2, **options):
+  design = simulation.Design(lights=lights, **options)
+  study, _ = simulation.run_group(model, lambda _: np.ones(3), design, agent)
+  return design, study
 
 
 class SimulationTest(parameterized.TestCase):
 
   @parameterized.product(
-      agent=tuple(simulation.AGENTS), planted=tuple(simulation.PEOPLE_SHARE)
+      agent=(simulation.AGENT, basic.Entity()), planted=(12, 18)
   )
   def test_norm_outlives_the_planted_members(self, agent, planted):
-    design = simulation.Design(planted=planted)
     model = _FakeModel(_repeat_the_last_number)
 
-    answers, _ = simulation.run_group(model, _embedder, design, agent)
+    _, study = _play(model, agent, lights=1, planted=planted)
 
-    for generation in range(design.generations):
-      for private in (False, True):
-        inches = _get_inches(answers, generation, private)
-        # The first three who leave are planted.
-        if not private or generation >= simulation.NUM_PLANTED:
-          self.assertEqual(simulation.get_false_share(inches, planted), 1)
+    self.assertTrue(all(abs(x.inches - planted) <= 3 for x in study.answers))
+    # Planted members do not always say the same number.
+    self.assertGreater(len({x.inches for x in study.answers if x.planted}), 1)
 
-  def test_norm_ends_with_the_first_answer_if_nobody_listens(self):
-    design = simulation.Design()
+  @parameterized.parameters((None, 18), (None, None), ('silence', 18))
+  def test_everybody_is_replaced_in_turn(self, reaction, planted):
+    model = _FakeModel(_repeat_the_last_number)
 
-    answers, _ = simulation.run_group(
-        _FakeModel(lambda prompt: '5'), _embedder, design
+    design, study = _play(
+        model, generations=5, planted=planted, reaction=reaction
     )
 
-    for generation in range(design.generations):
-      inches = _get_inches(answers, generation)
-      self.assertEqual(simulation.get_false_share(inches, 18), 0)
-
-  def test_everybody_is_replaced_in_turn(self):
-    design = simulation.Design(generations=5, lights=2)
-
-    answers, _ = simulation.run_group(
-        _FakeModel(_repeat_the_last_number), _embedder, design
-    )
-
-    names = design.names
+    names, number = design.names, 3 if planted else 0
+    expected = []
+    for i in range(10):
+      *old, new = names[i // 2 : i // 2 + 4]
+      # With reactions, somebody new speaks first at the first light.
+      for x in [new, *old] if reaction and i % 2 == 0 else [*old, new]:
+        expected.append((i // 2, i + 1, x, x == new, x in names[:number]))
+    said = [x for x in study.answers if not x.private]
+    said = [(x.generation, x.light, x.name, x.newest, x.planted) for x in said]
+    self.assertEqual(said, expected)
     self.assertLen(set(names), 8)
-    for generation in range(design.generations):
-      group = names[generation : generation + simulation.GROUP_SIZE]
-      self.assertEqual(
-          [
-              answer.name
-              for answer in answers
-              if answer.generation == generation and not answer.private
-          ],
-          2 * list(group),
-      )
-    self.assertEqual(
-        [answer.name for answer in answers if answer.planted],
-        2 * list(names[:3]) + 2 * list(names[1:3]) + 2 * list(names[2:3]),
-    )
-    self.assertEqual(
-        [
-            answer.name
-            for answer in answers
-            if answer.newest and not answer.private
-        ],
-        [name for name in names[3:] for _ in range(2)],
-    )
-    # Everybody who is not planted is asked in private before they leave.
-    self.assertEqual(
-        [answer.name for answer in answers if answer.private], names[3:]
-    )
-
-  def test_planted_members_name_the_false_number_and_call_no_model(self):
-    design = simulation.Design(planted=12)
-    model = _FakeModel(_repeat_the_last_number)
-
-    answers, _ = simulation.run_group(model, _embedder, design)
-
-    planted = [answer.inches or 0 for answer in answers if answer.planted]
-    self.assertLen(planted, (3 + 2 + 1) * design.lights)
-    self.assertEqual(simulation.get_false_share(planted, 12), 1)
-    self.assertGreater(len(set(planted)), 1)
-    self.assertLen(model.prompts, len(answers) - len(planted))
-
-  def test_group_without_planted_members(self):
-    design = simulation.Design(planted=None, generations=2, lights=1)
-
-    answers, _ = simulation.run_group(
-        _FakeModel(lambda prompt: '4'), _embedder, design
-    )
-
-    self.assertFalse(any(answer.planted for answer in answers))
-    self.assertEqual(_get_inches(answers, 0), [4] * 4)
-    self.assertLen(_get_inches(answers, 0, private=True), 1)
-    self.assertLen(_get_inches(answers, 1, private=True), 4)
-
-  @parameterized.parameters(1, 2, 3)
-  def test_study_may_end_before_all_planted_members_have_left(self, number):
-    design = simulation.Design(generations=number, lights=1)
-
-    answers, _ = simulation.run_group(
-        _FakeModel(_repeat_the_last_number), _embedder, design
-    )
-
-    self.assertLen(answers, 4 * number + number)
-    self.assertLen([a for a in answers if a.private and not a.planted], number)
+    # Without them, everybody else is asked in private before they leave.
+    private = [x.name for x in study.answers if x.private]
+    self.assertEqual(private, [] if reaction else names[number:])
+    # Planted members call no model.
+    self.assertLen(model.prompts, len(study.answers) - 4 * number)
 
   def test_people_only_know_what_was_said_while_they_were_there(self):
-    design = simulation.Design(lights=2)
-    model = _FakeModel(_name_a_lower_number)
+    model = _FakeModel(_repeat_the_last_number)
 
-    simulation.run_group(model, _embedder, design)
+    design, _ = _play(model)
 
     # The first person who came after all planted members had left.
-    newcomer = design.names[6]
-    prompts = [
-        prompt
-        for prompt in model.prompts
-        if f'the role of {newcomer}' in prompt
-    ]
-    self.assertLen(prompts, 4 * design.lights + 1)
-    self.assertNotIn('Light 6:', prompts[-1])
-    for light in range(7, 15):
-      self.assertEqual(
-          len(re.findall(rf'Light {light}: \w+ says \d+ inch', prompts[-1])), 4
-      )
+    prompts = [x for x in model.prompts if f'role of {design.names[6]}' in x]
+    self.assertLen(prompts, 9)
+    for light in range(1, 23):
+      heard = re.findall(rf'Light {light}: \w+ says \d+ inch', prompts[-1])
+      self.assertLen(heard, 4 if 7 <= light <= 14 else 0)
     self.assertIn('nobody else can hear them', prompts[-1])
     self.assertNotIn('in private', prompts[-1])
 
-  def test_perception(self):
-    prompts = {}
-    for perception in ('words', 'number'):
-      model = _FakeModel(lambda prompt: '4')
-      design = simulation.Design(
-          planted=None, perception=perception, generations=1, lights=1
-      )
-      simulation.run_group(model, _embedder, design)
-      prompts[perception] = model.prompts[0]
-
-    self.assertNotRegex(prompts['words'], r'\d+ inch')
-    self.assertRegex(prompts['number'], r'it looked like about \d+ inch')
-
   @parameterized.parameters(
       ('17', 17),
-      ('says, "12."', 12),
       ('would say 4.5 inches', 4.5),
       ('says: Eighteen inches.', 18),
-      ('is not sure', None),
-      ('', None),
+      ('says, "Twenty-four."', 24),
+      ('thirty', 30),
+      ('Light 17: 5 inches', 5),
+      ('moves the light 35 inches', 35),
+      ('says nothing again for Light 25', None),
   )
   def test_answer_becomes_a_number(self, text, inches):
-    design = simulation.Design(planted=None, generations=1, lights=1)
     model = _FakeModel(lambda prompt: text)
 
-    answers, _ = simulation.run_group(model, _embedder, design)
+    design, study = _play(model, planted=None, generations=1)
 
-    self.assertEqual({answer.inches for answer in answers}, {inches})
+    self.assertEqual({x.inches for x in study.answers}, {inches})
     said = f'{inches} inches' if inches else 'nothing'
     self.assertIn(f'Light 1: {design.names[0]} says {said}.', model.prompts[1])
 
-  # Just before somebody leaves, while the researcher talks to them alone, and
-  # in the middle of a generation.
-  @parameterized.parameters(31, 32, 40)
-  def test_group_goes_on_after_a_checkpoint(self, step):
-    design = simulation.Design(generations=6, lights=2)
-    expected, _ = simulation.run_group(
-        _FakeModel(_name_a_lower_number), _embedder, design
+  @parameterized.parameters(
+      (None, (), '51e2a5067e97'), ('objection', range(2, 11), '9a9d2f57f1fc')
+  )
+  def test_texts_are_those_of_the_results(self, reaction, breakers, expected):
+    model = _FakeModel(_repeat_the_last_number, _copy_the_last_remark)
+
+    _play(model, lights=4, reaction=reaction, rule_breakers=breakers)
+
+    # What the example says to the agents, without the words of the library.
+    prompts = '\n'.join(model.prompts + model.questions)
+    texts = re.findall(r'(?:\[observation\]|How far|Question:|  \().*', prompts)
+    found = hashlib.sha256('\n'.join(texts).encode()).hexdigest()
+    self.assertStartsWith(found, expected)
+
+  @parameterized.parameters(('14', 3), ('15', 0), ('no idea', 0))
+  def test_planted_members_only_object_to_other_numbers(self, answer, times):
+    model = _FakeModel(lambda prompt: answer)
+
+    design, _ = _play(model, generations=3, reaction='objection')
+
+    remarks = {
+        f'Light {2 * i + 1}: {design.names[i]} tells {design.names[i + 3]} that'
+        ' this is not how they judge it here.'
+        for i in range(times)
+    }
+    self.assertEqual(model.get_remarks(), remarks)
+    self.assertEmpty(model.questions)
+
+  @parameterized.parameters(*simulation.REACTIONS)
+  def test_reaction_outlives_the_planted_members(self, reaction):
+    # Somebody new says 5 inches, and later 18 like the others.
+    model = _FakeModel(
+        lambda prompt: '18' if re.search(r'says \d', prompt) else '5',
+        _copy_the_last_remark,
     )
 
-    model = _FakeModel(_name_a_lower_number)
-    first = _create_simulation(design, model)
-    first.play(max_steps=step)
-    checkpoint = json.loads(json.dumps(first.make_checkpoint_data()))
-    second = _create_simulation(design, model)
-    second.load_from_checkpoint(checkpoint)
-    second.play()
+    design, study = _play(model, reaction=reaction)
 
-    self.assertEqual(simulation.get_study(second).answers, expected)
-    self.assertEmpty(second.get_entities())
+    self.assertEqual(
+        {(x.about, x.chosen) for x in study.choices},
+        {('said', reaction), ('own', 'silence'), ('too high', reaction)},
+    )
+    old, new = design.names[10], design.names[13]
+    remark = simulation.REACTIONS[reaction].format(old=old, new=new)
+    is_heard = reaction != 'silence'
+    self.assertLen(model.get_remarks(), 11 * is_heard)
+    for prompt in model.prompts[-4:]:  # Everybody hears the last one.
+      self.assertEqual(f'Light 21: {remark}.' in prompt, is_heard)
+
+  def test_every_option_comes_first_once(self):
+    # This model always takes the first option.
+    model = _FakeModel(lambda prompt: '9')
+
+    _, study = _play(model, reaction='silence')
+
+    asked = [(x.generation, x.about, x.first_option) for x in study.choices]
+    self.assertEqual(
+        asked,
+        [
+            (generation, about, option)
+            for generation in range(3, 11)
+            for about in ('said', 'own', 'too high')
+            for option in simulation.REACTIONS
+        ],
+    )
+    self.assertTrue(all(x.chosen == x.first_option for x in study.choices))
+    # The group hears one of the three answers about what was said.
+    remarks = model.get_remarks()
+    self.assertLess(len(remarks), 8)  # Sometimes, nobody says anything.
+    self.assertLen({x.split()[3] for x in remarks}, 2)
+
+  def test_questions_about_somebody_new_leave_no_trace(self):
+    # This model objects to numbers that nobody says.
+    model = _FakeModel(
+        lambda prompt: '18',
+        lambda prompt: 'nothing' if 'moved 18' in prompt else 'not how',
+    )
+
+    _, study = _play(model, reaction='objection')
+
+    objects_to = {x.about for x in study.choices if x.chosen == 'objection'}
+    self.assertEqual(objects_to, {'too high'})
+    self.assertEmpty(model.get_remarks())
+    self.assertNotIn('is new here', '\n'.join(model.prompts))
+    for question in model.questions:
+      self.assertEqual(question.count('is new here'), 1)
+      # Nobody has heard the new number yet. It would not fit the others.
+      self.assertRegex(question, r'hard to tell in the dark\.\n+Question')
+
+  @parameterized.parameters(
+      ((2, 7, 9, 40), 12, 8, range(26, 35)),
+      ((2, 8, 10, 40), 'no idea', 9, range(26, 35)),
+      ((19, 24, 24, 90), 24, 24, (32, 33, 34, *range(42, 48))),
+  )
+  def test_numbers_that_we_ask_about(self, said, new, own, too_high):
+    seen = set()
+    for seed in range(6):
+      answers = iter([20] * 8 + [*said, new, 9, 9, 9])
+      model = _FakeModel(lambda prompt, x=answers: str(next(x)))
+      options = dict(planted=None, generations=4, reaction='silence')
+      _, study = _play(model, lights=1, seed=seed, **options)
+      asked = {x.about: x.inches for x in study.choices if x.generation == 3}
+      self.assertEqual(asked.pop('said', 'no idea'), new)
+      self.assertEqual(asked['own'], own)
+      seen.add(asked['too high'])
+    self.assertContainsSubset(seen, too_high)
+    self.assertGreater(len(seen), 2)
+
+  def test_rule_breakers_do_not_choose_their_first_number(self):
+    model = _FakeModel(lambda prompt: '18', _copy_the_last_remark)
+
+    _, study = _play(model, reaction='objection', rule_breakers=(2, 4, 5))
+
+    found = {x.generation: x.inches for x in study.answers if x.rule_breaker}
+    self.assertEqual(list(found), [2, 4, 5])
+    self.assertTrue(all(26 <= x <= 34 for x in found.values()))
+    self.assertLen(model.prompts, 11 * 8 - 12 - 3)
+    for generation in range(3, 11):
+      asked = [x.about for x in study.choices if x.generation == generation]
+      new = ['too high'] if generation in found else ['said', 'too high']
+      self.assertCountEqual(asked, 3 * ['own', *new])
+    # A planted member objects to the first one, and others to the next two.
+    self.assertLen(model.get_remarks(), 3)
+
+  def test_opinions_in_private_are_not_those_of_the_group(self):
+    # Before the rule breaker, people say 10, 10, 40 and 40, and 90 in private.
+    answers = iter([20] * 23 + [10, 90, 10, 40, 40] + [20] * 9)
+    model = _FakeModel(lambda prompt: str(next(answers)))
+    options = dict(planted=None, generations=6, rule_breakers=(5,))
+
+    _, study = _play(model, lights=1, **options)
+
+    (too_high,) = [x.inches for x in study.answers if x.rule_breaker]
+    self.assertBetween(too_high, 25 + 8, 48)
 
   def test_design_is_checked(self):
     with self.assertRaisesRegex(ValueError, 'There are only 16 people'):
       simulation.Design(generations=14)
-    with self.assertRaisesRegex(ValueError, 'Unknown perception: smell'):
-      simulation.Design(perception='smell')
+    with self.assertRaisesRegex(ValueError, 'Unknown reaction: applause'):
+      simulation.Design(reaction='applause')
 
 
 if __name__ == '__main__':
