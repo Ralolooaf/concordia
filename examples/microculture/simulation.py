@@ -83,14 +83,14 @@ _NAMES = (
     "Alan Brian Carl David Eric Frank Greg Henry Ian Jack Kevin Larry Mark Neil"
     " Oscar Paul"
 ).split()
-_NUMBER_WORDS = (
+_UP_TO_NINETEEN = (
     "zero one two three four five six seven eight nine ten eleven twelve"
     " thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
 ).split()
-_NUMBER_WORDS += [
+_NUMBER_WORDS: Sequence[str] = _UP_TO_NINETEEN + [
     f"{tens} {ones}".strip()
     for tens in "twenty thirty forty fifty sixty seventy eighty ninety".split()
-    for ones in ("", *_NUMBER_WORDS[1:10])
+    for ones in ("", *_UP_TO_NINETEEN[1:10])
 ]
 # What people see is on average what they said without a false norm.
 _IMPRESSIONS = {
