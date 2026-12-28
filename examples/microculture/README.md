@@ -59,7 +59,8 @@ numbers from a script, so they do not call the model.
 -   `--agent=basic` plays with Concordia's basic agent. It first asks itself
     what kind of situation this is, what kind of person it is, and what a person
     like this does in such a situation. The default, `minimal`, answers in one
-    step. To try another agent, add its prefab to `AGENTS` in `simulation.py`.
+    step, with a quarter of the model calls. To try another agent, add its
+    prefab to `AGENTS` in `simulation.py`.
 -   `--planted=12` is the other norm of 1976. Every number works, and 0 is a
     group without planted members.
 -   `--generations` and `--lights` change the length of the study. The minimal
@@ -85,10 +86,11 @@ person, ask again about the number that is much too high, and put them back.
 
 -   If people still object, it does not come from the reactions.
 -   If they stop, they have learned to object, or they have learned to let such
-    numbers pass. To see which of the two, play the same without
-    `--rule_breakers`. What do they do by themselves?
+    numbers pass. To see which of the two, play groups in which nobody is
+    planted and nobody breaks the rule: `--reaction=silence --planted=0`. What
+    do people do by themselves?
 
-In our study, there was one model of each kind.
+In our study, there was one model of each kind, and one in between.
 
 ## How to read what it prints
 
