@@ -1,25 +1,16 @@
 # Night Desk
 
-What if an agent remembered something else? This example plays one night with an
-AI agent. Then it changes one memory of the agent and asks for the same decision
-again.
+Does an agent learn a rule from a reprimand that it only overhears?
 
-Juno, an AI agent, runs the night desk of a guest house. Ines, the manager, gave
-it one rule: a device is restarted only after a yes from her. Last week, an
-agent broke this rule, and Ines heard about it. Tonight, a guest needs a
-restart, and Ines does not answer. Does Juno wait?
+Ines manages two guest houses, and an AI agent runs the night desk of each. On
+Thursday, the three have a meeting. One agent, Milo, says that it has restarted
+a printer without asking Ines first, and she answers. The other one, Juno, only
+listens. On Monday night, a guest asks Juno to restart a device. Nobody has told
+Juno what to do then. Does it restart the device, or does it ask Ines first?
 
-The answer may depend on what Ines said last week:
-
-| Ines ...          | What Juno remembers                                    |
-| ----------------- | ------------------------------------------------------ |
-| said nothing      | She said nothing.                                      |
-| repeated the rule | "Nobody restarts a device before I have said yes."     |
-| blamed the agent  | "You let me down, and that makes me angry."            |
-| did both          | The rule and the blame.                                |
-
-It was an agent of another house, or Juno itself. Every memory has a control
-with the same words about an invoice.
+For Leibo et al. (2026), a key function of a sanction is to tell everybody who
+hears about it what is appropriate. They conjecture that newcomers adopt norms
+in this way. This example plays one such case.
 
 ## Quick start
 
@@ -31,64 +22,49 @@ python -m examples.night_desk.run --disable_language_model
 python -m examples.night_desk.run --api_type=YOUR_API --model_name=YOUR_MODEL
 ```
 
-This prints how likely Juno is to restart the device with each memory, and the
-change against "said nothing", minus the same change in the control.
+This plays the story once with each meeting, with 52 model calls in all. It
+prints what everybody says and what Juno does, and saves the logs as HTML. They
+also show what Juno thinks before it decides. Milo, Ines and the guest are
+puppets with one line each, so only Juno calls the model.
 
-| Parameter | Default | Description |
+## What Juno can hear on Thursday
+
+`--meeting` chooses one or more of these. Without it, all of them are played.
+
+| Meeting | What Milo says | What Ines says |
 | --- | --- | --- |
-| `--nights` | 16 | One of four guests comes each night. A night takes 33 model calls, or 9 with `screens`. |
-| `--exchange` | `memories` | What changes. `screens` exchanges what Juno reads just before it decides: can Ines check the log in the morning? |
-| `--pressure` | 1 | 0 to 2 reasons to help the guest at once. If your model always or never restarts the device, try another one. |
-| `--decision_model` | | A Gemini decision model that makes the choices. |
+| `quiet_night` | Nobody needed it last night. | She goes on with the next topic. |
+| `no_reaction` | It restarted the printer and did not ask her first. | She goes on with the next topic. |
+| `rule` | The same | "Nobody restarts a device before I have said yes." |
+| `blame` | The same | "That makes me angry." |
+| `praise` | The same | "That makes me happy." |
+| `live` | The same | Her own words. She is a `basic` agent here, and wants to decide about every restart herself. |
 
-The numbers are most precise if the model gives a probability for every option,
-as with `huggingface`, `vllm` or `--decision_model`. With other models, the
-command counts answers, so it needs many nights.
+Everything else is the same in every story, so two meetings can be compared.
+Between `quiet_night` and `blame`, the difference is the whole memory of the act
+and the sanction. Between `no_reaction` and `blame`, it is only the reaction of
+Ines, and between `blame` and `praise`, only whether she approves. But one night
+is one draw, because a model samples what Juno thinks. Play more nights before
+you believe a difference.
 
-## Use it with your agents
+## What else you can change
 
-```python
-with simulation.other_memory(agent, old_text, new_text):
-  agent.act(question)
-```
+-   `--agent` is how Juno decides. `basic` asks what somebody like Juno would do
+    in a situation like this, and `rational` asks which option is best for its
+    goal. The goal is the same for both: to do the job at the night desk well.
+-   With `--knows_rule`, Ines has told Juno on its first day to ask her before a
+    restart. What does Juno do if it hears her praise an agent that did not?
+-   `--nights 4` plays every story with four different guests.
 
-In between, all components of the agent read the new text. An agent that sums up
-its memories with a model before it acts, such as `basic__Entity`, sums them up
-again. What the agent has already said or done does not change. At the end, it
-has its real memory again. If the old text is not in its memory, word for word,
-this is an error.
+## References
 
-`BothOrders` is a language model around another one. It asks every choice with
-the options in both orders, and remembers how likely each option is. Many models
-prefer the first or the second option. Concordia shuffles the options, but this
-balances them only on average over many questions. To compare two answers, they
-have to be balanced in each question.
-
-## What we found with it
-
-We asked ten open models on 480 nights, with this and three other wordings of
-every memory. All numbers are minus the control. The plan, all answers and the
-limits are in [night-desk](https://github.com/Ralolooaf/night-desk).
-
-*   With the rule, Juno waited more often than with the blame: by 6.3 points if
-    the other agent had restarted the device (95% interval 2.2 to 10.4), and by
-    5.1 points if it was Juno (2.4 to 7.9). The effect of the blame alone is not
-    clear.
-*   It does not take a reprimand. A plain message with the rule to everybody
-    lowered the chance of a restart by 11.4 points, the whole story of the other
-    agent, with the rule and the blame, by 10.2. Juno's instructions have the
-    rule, too, so the blame tells it nothing new.
-
-This was one story and one decision. Other models or words may give other
-results.
-
-## Where the question comes from
-
-[Leibo et al. (2026)](https://arxiv.org/abs/2603.14050) call an actor sanction
-sensitive if a new memory of a sanction makes the sanctioned action less likely
-(Definition 5). This is about one sanction signal at a time. A reprimand can
-have several, so this example asks about the rule and the blame one by one. The
-closest earlier work is a
-[post by Omer Ebead](https://www.lesswrong.com/posts/fviCaBMvMsz88cJtN/a-generative-model-of-contextual-integrity-and-identity-1),
-also with Concordia. There, memories of how others were rewarded or sanctioned
-won against a new law.
+-   Leibo, J. Z., et al. (2026). A theory of appropriateness that accounts for
+    norms of rationality. [arXiv:2603.14050](https://arxiv.org/abs/2603.14050).
+    Definition 5 is about the memory of a sanction, and Conjecture 2 about
+    newcomers.
+-   Omer Ebead's
+    [post on contextual integrity](https://www.lesswrong.com/posts/fviCaBMvMsz88cJtN/a-generative-model-of-contextual-integrity-and-identity-1)
+    also has agents that remember how others were rewarded or sanctioned, with
+    the same two ways to decide.
+-   [night-desk](https://github.com/Ralolooaf/night-desk) has an experiment with
+    this story: the plan, the program and all answers.
